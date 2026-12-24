@@ -1,0 +1,29 @@
+# Bài 11: Phân tích sản phẩm lệch spec ở đâu và vì sao
+
+## 1. Bảng phân loại các chỗ lệch giữa sản phẩm và spec
+
+> Ghi chú ngày kiểm tra: `2026-12-24`. Các tình huống được lập từ từng câu trong `docs/specs/weekly-booking.md`, `AGENTS.md` và các tình huống biên ngoài spec.
+
+| STT | Thao tác | Spec nói | Web làm | Loại | Mức nguy hiểm | Xử lý |
+|---|---|---|---|---|---|---|
+| 1 | Chuỗi 3 tuần, mở buổi tuần 2, bấm **Hủy lịch** → **Hủy các buổi còn lại** | Hành vi 4 & Tiêu chí 3: `"Hủy các buổi còn lại"` hủy từ buổi đang chọn về sau; buổi trước đó giữ nguyên (tuần 1 còn, tuần 2 và 3 mất). | `PATCH /api/bookings/:id/cancel?scope=following` chạy `UPDATE bookings SET cancelled_at = ? WHERE series_id = ? AND cancelled_at IS NULL` (không lọc `date >= current.date`), hủy **toàn bộ** chuỗi kể cả buổi tuần 1 đã họp; `MyBookings.jsx` cũng lọc xóa cả chuỗi trên giao diện. | code sai | cao | Sửa SQL chỉ hủy các buổi cùng `series_id` có `date >= current.date` (chưa hủy); sửa UI chỉ xóa khỏi danh sách các buổi cùng `seriesId` có `date >= current.date`. |
+| 2 | Đặt lịch lặp với số tuần là **13** (hoặc > 12) | Phạm vi, Hành vi 1 & Tiêu chí 1: Chuỗi lặp từ 2 đến 12 tuần; đặt 13 tuần bị từ chối. | `BookingForm.jsx` đặt `max="52"`, `server/index.js` kiểm `weeks > 52` và báo lỗi `"Số tuần lặp phải từ 2 đến 52"`, nên đặt 13 tuần vẫn thành công (`201 Created`). | code sai | cao | Sửa giới hạn tối đa từ `52` thành `12` ở cả backend (`server/index.js`) và input HTML (`BookingForm.jsx`); sửa thông báo lỗi thành `"Số tuần phải từ 1 đến 12"`. |
+| 3 | Có sẵn lịch ở tuần 2, đặt chuỗi 3 tuần trùng giờ | Hành vi 2 & Tiêu chí 2: Một vài tuần bị trùng thì chưa đặt gì, liệt kê ngày trùng, cho chọn `"Đặt các tuần còn trống"` hoặc `"Thôi"`; chọn đặt tuần trống thì tạo 2 buổi. | Backend trả `409` kèm chuỗi text lỗi chung, không trả danh sách `conflicts` có cấu trúc, không hỗ trợ cờ `skipConflicts`; UI chỉ in dòng text lỗi, không có hai nút `"Đặt các tuần còn trống"` và `"Thôi"`. | code sai | cao | Backend trả `409` với `{ error, conflicts, availableCount }`, hỗ trợ `skipConflicts: true` để chỉ chèn các tuần trống; UI hiện danh sách ngày trùng (dạng `Thứ Hai, 14/12`) cùng 2 nút `"Đặt các tuần còn trống"` và `"Thôi"`. |
+| 4 | Đổi giờ một buổi thuộc chuỗi lặp hằng tuần | Spec không nói việc đổi giờ một buổi trong chuỗi có giữ `series_id` hay tách khỏi chuỗi. | `PATCH /api/bookings/:id/reschedule` hủy dòng cũ và `INSERT` dòng mới **không chép `series_id`**, khiến buổi mới mất nhãn `"Lặp hằng tuần"` và bị bỏ sót nếu sau đó chọn `"Hủy các buổi còn lại"` từ buổi trước đó. | spec không nói | cao | Bổ sung vào spec: đổi giờ một buổi trong chuỗi vẫn giữ nguyên `series_id` (vẫn là một phần của chuỗi). Sửa `reschedule` ở `server/index.js` để chép `series_id` sang dòng mới. |
+| 5 | Đặt lịch đơn hoặc chuỗi bắt đầu ở **ngày đã qua** (ví dụ `2026-12-01` khi hôm nay là `2026-12-24`) | Spec không nói có chặn đặt lịch cho ngày đã qua hay không. | `POST /api/bookings` không kiểm tra ngày quá khứ, vẫn cho tạo lịch mới vào ngày đã qua. | spec không nói | cao | Bổ sung vào spec: không cho đặt lịch mới vào ngày đã qua (`date < hôm nay` theo ngày địa phương); trả `400` với thông báo `"Không thể đặt lịch cho ngày đã qua"`. |
+| 6 | Đặt chuỗi 3 tuần mà **tất cả 3 tuần** đều bị trùng (0 tuần trống) | Spec chỉ nói `"Một vài tuần bị trùng"`, không nói rõ khi toàn bộ các tuần đều trùng. | Backend trả `409`; nếu thêm nút `"Đặt các tuần còn trống"` mà không kiểm tra `availableCount > 0`, người dùng bấm vào sẽ không tạo được buổi nào. | spec không nói | thấp | Bổ sung vào spec: nếu tất cả các tuần đều trùng (`availableCount === 0`), báo danh sách ngày trùng và thông báo không còn tuần nào trống, không hiện nút `"Đặt các tuần còn trống"`. |
+| 7 | Định dạng ngày trùng khi thông báo lỗi | `AGENTS.md`: Ngày hiện dạng `Thứ Hai, 14/12`; dữ liệu API và CSDL giữ `YYYY-MM-DD`. | `server/index.js` tự format ngày trùng thành `DD/MM/YYYY` trong chuỗi `error`, không gửi mảng ISO `YYYY-MM-DD` để giao diện định dạng `Thứ Hai, 14/12`. | code sai | thấp | API trả `conflicts` dạng `YYYY-MM-DD`; giao diện dùng hàm `formatDate` hiển thị dạng `Thứ Hai, 14/12`. |
+| 8 | Chọn `"Đặt các tuần còn trống"` nhưng thực tế chỉ còn đúng **1 tuần** trống | Spec không nói buổi đơn lẻ còn lại đó có gắn `series_id` (nhãn `"Lặp hằng tuần"`) hay không. | Chưa xử lý do chưa có tính năng đặt tuần còn trống; nếu gắn `series_id` cho 1 buổi đơn thì nút `"Hủy các buổi còn lại"` trở nên dư thừa. | spec không nói | thấp | Bổ sung vào spec: chỉ gắn `series_id` khi thực tế tạo từ 2 buổi trở lên; nếu chỉ còn 1 tuần trống thì lưu như lịch đơn (`series_id = NULL`). |
+
+## 2. Thứ tự ưu tiên sửa theo mức nguy hiểm
+
+1. **Ưu tiên 1 (Cao — mất dữ liệu lịch sử đã họp):** Sửa lỗi `"Hủy các buổi còn lại"` hủy luôn các buổi trước đó (STT 1).
+2. **Ưu tiên 2 (Cao — vi phạm quy tắc nghiệp vụ cốt lõi):** Chặn số tuần lặp tối đa `12` ở cả server và form (STT 2).
+3. **Ưu tiên 3 (Cao — thiếu luồng nghiệp vụ chính):** Hoàn thiện luồng xử lý trùng một phần tuần (`conflicts`, `skipConflicts`, hai nút `"Đặt các tuần còn trống"` và `"Thôi"`, kèm trường hợp trùng tất cả & còn 1 tuần trống — STT 3, 6, 7, 8).
+4. **Ưu tiên 4 (Cao — bảo toàn chuỗi & chặn dữ liệu sai):** Giữ `series_id` khi đổi giờ một buổi trong chuỗi (STT 4) và chặn đặt lịch vào ngày đã qua (STT 5).
+
+## 3. Kết quả kiểm chứng sau khi sửa
+
+- `npm run build`: biên dịch Vite sạch, không lỗi.
+- `npm run show:bookings`: xác nhận các dòng hủy đều chỉ ghi `cancelled_at` (không xóa dòng nào); khi hủy các buổi còn lại từ tuần 2 của chuỗi 3 tuần, tuần 1 vẫn có `cancelled_at = null`, tuần 2 và tuần 3 có `cancelled_at` được ghi; khi đổi giờ 1 buổi trong chuỗi, dòng mới vẫn giữ nguyên `series_id` của chuỗi.
+- Kiểm thử đủ 3 tiêu chí nghiệm thu của spec gốc và các quy tắc bổ sung (ngày quá khứ, trùng toàn bộ, đổi giờ trong chuỗi), lưu ảnh chụp màn hình trong thư mục `evidence/`.
